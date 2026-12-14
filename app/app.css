@@ -82,3 +82,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--interactive-acce
 .app-setting-desc { color: var(--text-muted); font-size: .85em; }
 .app-setting-path { margin-top: 6px; font-size: .82em; color: var(--text-faint); overflow-wrap: anywhere; }
 .app-version { margin-top: 12px; }
+.app-setting-check { cursor: pointer; border-top: 0; }
+.app-setting-check input[type=checkbox] { width: 18px; height: 18px; flex: 0 0 auto; }
+.app-time { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: .9em; color: var(--text-muted); }
+.app-time select { width: auto; }
+.app-dialog { max-height: 90vh; overflow: auto; }

@@ -1,17 +1,24 @@
 // To Do — настольное приложение для «Моих списков».
 // Работает с той же папкой, что и плагин Obsidian To Do Lists (по умолчанию папка ToDo в хранилище):
-// один .md файл = один список, порядок, группы, цвета и значки — lists.json. Между устройствами папку переносит Syncthing.
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+// Напоминания приходят системными уведомлениями Windows, в том числе когда окно спрятано в область уведомлений.
+// один .md файл = один список, порядок, группы, цвета и значки — lists.json.
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, Notification } = require('electron');
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 
 const CONFIG = path.join(app.getPath('userData'), 'config.json');
-let config = { folder: '', listName: null, bounds: null };
+let config = {
+  folder: '', listName: null, bounds: null,
+  notify: true, notifyTime: '09:00', notified: '', fired: {}, // уведомления (см. renderer.js)
+  toTray: true,     // крестик прячет окно в область уведомлений — напоминания продолжают приходить
+  autostart: false  // запускать вместе с Windows (окно скрыто)
+};
 try { Object.assign(config, JSON.parse(fs.readFileSync(CONFIG, 'utf8'))); } catch (e) { /* первый запуск */ }
 const saveConfig = () => fs.writeFileSync(CONFIG, JSON.stringify(config, null, 2));
 
-let win = null, watcher = null, quitting = false;
+let win = null, watcher = null, quitting = false, exiting = false, tray = null;
+const AUMID = 'ToDo.Lists'; // идентификатор для уведомлений Windows
 const ownText = new Map();  // имя файла → текст, который приложение само записало
 const ownTime = new Map();  // имя файла → когда приложение его создало, переименовало или удалило
 
@@ -37,8 +44,26 @@ async function taken(fileName) {
   return names.some(n => n.toLowerCase() === fileName.toLowerCase());
 }
 
-ipcMain.handle('config:get', () => ({ folder: config.folder, listName: config.listName }));
-ipcMain.handle('config:set', (e, patch) => { Object.assign(config, patch); saveConfig(); });
+ipcMain.handle('config:get', () => {
+  const { bounds, ...rest } = config;
+  return rest;
+});
+ipcMain.handle('config:set', (e, patch) => {
+  Object.assign(config, patch);
+  saveConfig();
+  if ('autostart' in patch) applyAutostart();
+});
+
+// Системное уведомление Windows. Нажатие открывает окно на нужной задаче.
+ipcMain.handle('notify', (e, title, body, target) => {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body, icon: path.join(__dirname, 'icon.png') });
+  n.on('click', () => {
+    showWindow();
+    if (target && win) win.webContents.send('focus-task', target);
+  });
+  n.show();
+});
 
 ipcMain.handle('folder:choose', async () => {
   const r = await dialog.showOpenDialog(win, {
@@ -85,7 +110,48 @@ ipcMain.handle('lists:remove', async (e, name) => {
 ipcMain.handle('meta:write', (e, text) => writeOwn(fileIn('lists.json'), text));
 ipcMain.handle('app:version', () => app.getVersion());
 ipcMain.handle('open', (e, name) => shell.openPath(fileIn(name)));
-ipcMain.handle('flushed', () => { quitting = true; if (win) win.close(); });
+// Окно дописало текст: закрыть совсем или спрятать в область уведомлений
+ipcMain.handle('flushed', () => {
+  if (!win) return;
+  if (exiting || !config.toTray) { quitting = true; win.close(); }
+  else win.hide();
+});
+
+function showWindow() {
+  if (!win) return createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+function quitApp() { exiting = true; if (win) win.close(); else app.quit(); }
+
+// Значок в области уведомлений (у часов)
+function createTray() {
+  tray = new Tray(path.join(__dirname, 'icon.png'));
+  tray.setToolTip('To Do');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Открыть To Do', click: showWindow },
+    { type: 'separator' },
+    { label: 'Выход', click: quitApp }
+  ]));
+  tray.on('click', showWindow);
+}
+
+// Автозапуск с Windows: окно не показывается, программа ждёт в области уведомлений
+function applyAutostart() {
+  if (process.platform !== 'win32' || !app.isPackaged) return;
+  app.setLoginItemSettings({ openAtLogin: !!config.autostart, path: process.execPath, args: ['--hidden'] });
+}
+
+// Windows показывает уведомления программы, у которой есть ярлык в меню «Пуск» с тем же идентификатором
+function ensureShortcut() {
+  if (process.platform !== 'win32' || !app.isPackaged) return;
+  const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'To Do.lnk');
+  try {
+    shell.writeShortcutLink(lnk, fs.existsSync(lnk) ? 'replace' : 'create',
+      { target: process.execPath, appUserModelId: AUMID, description: 'To Do — мои списки дел' });
+  } catch (e) { /* без ярлыка уведомления могут не показываться, но программа работает */ }
+}
 
 // Слежение за папкой: изменения от Obsidian или Syncthing сразу видны в приложении
 function watch() {
@@ -115,16 +181,17 @@ function watch() {
   watcher.on('error', () => {});
 }
 
-function createWindow() {
+function createWindow(hidden) {
   const b = config.bounds || {};
   win = new BrowserWindow({
+    show: !hidden,
     width: b.width || 1200, height: b.height || 800, x: b.x, y: b.y,
     minWidth: 520, minHeight: 400,
     title: 'To Do',
     icon: path.join(__dirname, 'icon.png'),
     backgroundColor: '#1e1e1e',
     autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, spellcheck: true }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, spellcheck: true, backgroundThrottling: false }
   });
   Menu.setApplicationMenu(null);
   win.loadFile(path.join(__dirname, 'index.html'));
@@ -143,7 +210,7 @@ function createWindow() {
     if (quitting) return;
     e.preventDefault();
     win.webContents.send('flush');
-    setTimeout(() => { quitting = true; if (win) win.close(); }, 2000); // на случай ошибки
+    setTimeout(() => { if (exiting || !config.toTray) { quitting = true; if (win) win.close(); } }, 2000); // на случай ошибки
   });
   win.on('closed', () => { win = null; });
 }
@@ -151,7 +218,14 @@ function createWindow() {
 // Второй запуск .exe просто показывает уже открытое окно
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
-  app.whenReady().then(() => { createWindow(); watch(); });
+  app.on('second-instance', showWindow);
+  if (process.platform === 'win32') app.setAppUserModelId(AUMID);
+  app.whenReady().then(() => {
+    ensureShortcut();
+    applyAutostart();
+    createTray();
+    createWindow(process.argv.includes('--hidden'));
+    watch();
+  });
   app.on('window-all-closed', () => app.quit());
 }

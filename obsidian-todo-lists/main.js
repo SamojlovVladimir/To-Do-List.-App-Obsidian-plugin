@@ -23,11 +23,12 @@ const TODO_ICON_SVG = '<path d="M12 54 L38 80 L88 22" fill="none" stroke="curren
 //
 // Один список = один .md файл в папке To Do. Порядок, группы, цвета и значки списков — в lists.json там же.
 // Строка задачи совместима с плагином Tasks:
-//   - [x] Название ⏫ 🔁 every week 📅 срок ➕ создано ✅ выполнено 🆔 id
+//   - [x] Название ⏫ 🔁 every week 📅 срок ⏰ 2026-12-14 09:00 ➕ создано ✅ выполнено 🆔 id
+// ⏰ — своё напоминание (дата и время), не зависит от срока
 //       - [ ] шаг
 //       строка заметки
 const TD_TASK_RE = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]\s+(.*)$/;
-const TD_FIELD_RE = /\s+(⏫️?|(📅|➕|✅️?) (\d{4}-\d{2}-\d{2})|🆔 ([\w-]+)|🔁 every (weekday|day|week|month|year))\s*$/u;
+const TD_FIELD_RE = /\s+(⏫️?|(📅|➕|✅️?) (\d{4}-\d{2}-\d{2})|🆔 ([\w-]+)|🔁 every (weekday|day|week|month|year)(?: on the (\d{1,2})(?:st|nd|rd|th))?|⏰ (\d{4}-\d{2}-\d{2} \d{2}:\d{2}))\s*$/u;
 // Повтор задачи: ключ (как в плагине Tasks: «🔁 every week») и название
 const TD_REPEAT = [['', 'Не повторять'], ['day', 'Ежедневно'], ['weekday', 'По будням'], ['week', 'Еженедельно'], ['month', 'Ежемесячно'], ['year', 'Ежегодно']];
 const TD_MSK = 3 * 3600e3; // Microsoft хранит даты в UTC, переводим в московские (UTC+3)
@@ -55,7 +56,7 @@ function tdSafeName(name) { return String(name || '').replace(/[\\/:*?"<>|#^[\]]
 
 // Разбор строки задачи: поля снимаются с конца строки, остаток — название
 function tdParseTask(text, mark) {
-  const t = { id: '', title: '', done: mark.toLowerCase() === 'x', important: false, repeat: '', due: '', created: '', doneDate: '', steps: [], note: '' };
+  const t = { id: '', title: '', done: mark.toLowerCase() === 'x', important: false, repeat: '', repeatDay: 0, due: '', remind: '', created: '', doneDate: '', steps: [], note: '' };
   let s = text, m;
   while ((m = s.match(TD_FIELD_RE))) {
     const f = m[2] ? m[2].replace('️', '') : m[1];
@@ -64,7 +65,8 @@ function tdParseTask(text, mark) {
     else if (f === '➕') t.created = m[3];
     else if (f === '✅') t.doneDate = m[3];
     else if (m[4]) t.id = m[4];
-    else if (m[5]) t.repeat = m[5];
+    else if (m[5]) { t.repeat = m[5]; t.repeatDay = Number(m[6]) || 0; }
+    else if (m[7]) t.remind = m[7];
     s = s.slice(0, m.index);
   }
   t.title = s.trim();
@@ -101,8 +103,9 @@ function tdSerialize(list) {
   for (const t of list.tasks) {
     let s = `- [${t.done ? 'x' : ' '}] ${t.title.replace(/\s*\n\s*/g, ' ') || 'Без названия'}`;
     if (t.important) s += ' ⏫';
-    if (t.repeat) s += ' 🔁 every ' + t.repeat;
+    if (t.repeat) s += ' 🔁 every ' + t.repeat + (t.repeatDay ? ` on the ${t.repeatDay}${tdOrd(t.repeatDay)}` : '');
     if (t.due) s += ' 📅 ' + t.due;
+    if (t.remind) s += ' ⏰ ' + t.remind;
     if (t.created) s += ' ➕ ' + t.created;
     if (t.done && t.doneDate) s += ' ✅ ' + t.doneDate;
     out.push(s + ' 🆔 ' + t.id);
@@ -113,37 +116,90 @@ function tdSerialize(list) {
   return out.join('\n') + '\n';
 }
 
-// Следующая дата повтора. Отсчёт от срока (или от сегодня, если срока нет);
-// если задачу долго не отмечали, пропущенные повторы не создаются — следующая дата не раньше сегодняшней.
-function tdStep(s, repeat) {
+function tdOrd(n) { return n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th'; }
+function tdAddDays(s, n) { const [y, m, d] = s.split('-').map(Number); return tdDate(new Date(y, m - 1, d + n)); }
+function tdDays(a, b) { // дней от a до b
+  const p = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); };
+  return Math.round((p(b) - p(a)) / 864e5);
+}
+function tdNowStr() { const d = new Date(); return tdDate(d) + ' ' + tdPad(d.getHours()) + ':' + tdPad(d.getMinutes()); }
+// «14 дек, 09:00»
+function tdShowRemind(r) { return tdShowDate(r.slice(0, 10)) + ', ' + r.slice(11); }
+
+// Следующая дата повтора. day — «родное» число месяца: у ежемесячной задачи на 31-е
+// после 28 февраля следующая снова 31 марта, а не 28-е (хранится как «on the 31st»).
+// Если в месяце нет такого числа — последний день месяца (31 → 30 апреля, 29 февраля → 28 февраля).
+function tdStep(s, repeat, day) {
   const [y, m, d] = s.split('-').map(Number);
   const dt = new Date(y, m - 1, d);
   if (repeat === 'day') dt.setDate(d + 1);
   else if (repeat === 'weekday') do dt.setDate(dt.getDate() + 1); while (dt.getDay() === 0 || dt.getDay() === 6);
   else if (repeat === 'week') dt.setDate(d + 7);
   else {
-    // 31 января + месяц = 28 (29) февраля, а не 3 марта
     const add = repeat === 'year' ? 12 : 1;
     const last = new Date(y, m - 1 + add + 1, 0).getDate();
-    return tdDate(new Date(y, m - 1 + add, Math.min(d, last)));
+    return tdDate(new Date(y, m - 1 + add, Math.min(day || d, last)));
   }
   return tdDate(dt);
 }
+// Число месяца, которое нужно запомнить: только для ежемесячных и ежегодных задач на 29–31-е
+function tdAnchor(t) {
+  if (t.repeat !== 'month' && t.repeat !== 'year') return 0;
+  const base = t.due || (t.remind || '').slice(0, 10);
+  const d = base ? Number(base.slice(8, 10)) : 0;
+  return d > 28 ? d : 0;
+}
 function tdNextDue(t) {
   const today = tdToday();
-  let next = tdStep(t.due || today, t.repeat);
-  while (next < today) next = tdStep(next, t.repeat);
+  let next = tdStep(t.due || today, t.repeat, t.repeatDay);
+  while (next < today) next = tdStep(next, t.repeat, t.repeatDay);
   return next;
 }
+// Срок и напоминание следующей задачи. Напоминание сдвигается вместе со сроком
+// (то же время и тот же отступ от срока); без срока — повторяется само по себе.
+function tdNextRepeat(t) {
+  const today = tdToday(), time = t.remind ? t.remind.slice(11) : '';
+  if (t.due) {
+    const due = tdNextDue(t);
+    return { due, remind: t.remind ? tdAddDays(t.remind.slice(0, 10), tdDays(t.due, due)) + ' ' + time : '' };
+  }
+  if (t.remind) {
+    let r = tdStep(t.remind.slice(0, 10), t.repeat, t.repeatDay);
+    while (r < today) r = tdStep(r, t.repeat, t.repeatDay);
+    return { due: '', remind: r + ' ' + time };
+  }
+  return { due: tdNextDue(t), remind: '' };
+}
 
-// Задачи со сроком на сегодня и просроченные — для уведомлений
+// Задачи со сроком на сегодня и просроченные — для ежедневного уведомления.
+// Задачи со своим напоминанием на сегодня сюда не входят: о них придёт отдельное уведомление.
 function tdDueDigest(lists) {
   const today = tdToday(), res = { today: [], overdue: [] };
   for (const l of lists) for (const t of l.tasks) {
     if (t.done || !t.due || t.due > today) continue;
-    (t.due === today ? res.today : res.overdue).push({ list: l.name, title: t.title });
+    if (t.due === today && t.remind && t.remind.startsWith(today)) continue;
+    (t.due === today ? res.today : res.overdue).push({ list: l.name, title: t.title, id: t.id });
   }
   return res;
+}
+
+// Сработавшие напоминания: время наступило, задача не выполнена, уведомления ещё не было.
+// fired — { ключ: дата } уже показанных (ключ = id|время, поэтому новое время напомнит снова).
+function tdDueReminders(lists, fired) {
+  const now = tdNowStr(), res = [];
+  for (const l of lists) for (const t of l.tasks) {
+    if (t.done || !t.remind || t.remind > now) continue;
+    const key = t.id + '|' + t.remind;
+    if (!fired[key]) res.push({ key, list: l.name, title: t.title, id: t.id, remind: t.remind, due: t.due });
+  }
+  return res;
+}
+// Отметить показанные и забыть те, что старше месяца
+function tdMarkFired(fired, items) {
+  const old = tdAddDays(tdToday(), -31);
+  for (const k of Object.keys(fired)) if (fired[k] < old) delete fired[k];
+  for (const r of items) fired[r.key] = r.remind.slice(0, 10);
+  return fired;
 }
 
 // Цвета списков: ключ, название, цвет (переменные темы Obsidian)
@@ -252,6 +308,15 @@ class TodoView {
     this.rows = new Map();       // id задачи → строка в списке (для обновления без перерисовки)
     this.targets = new Map();    // элемент боковой панели → куда на него можно бросить
     store.onChange((key, text) => this.external(key, text));
+  }
+
+  // Открыть задачу (нажатие на уведомление)
+  focus(listName, id) {
+    this.remember({ listName });
+    this.openId = id;
+    const l = this.byName(listName), t = l && l.tasks.find(x => x.id === id);
+    if (t && t.done) this.showDone = true;
+    if (this.el && this.lists.length) this.draw();
   }
 
   remember(patch) {
@@ -685,7 +750,7 @@ class TodoView {
       const v = add.value.trim();
       if (e.key !== 'Enter' || !v) return;
       this.change(list, () => list.tasks.unshift(
-        { id: tdNewId(), title: v, done: false, important: false, repeat: '', due: '', created: tdToday(), doneDate: '', steps: [], note: '' }), 'add');
+        { id: tdNewId(), title: v, done: false, important: false, repeat: '', repeatDay: 0, due: '', remind: '', created: tdToday(), doneDate: '', steps: [], note: '' }), 'add');
     });
 
     if (open.length) {
@@ -726,14 +791,17 @@ class TodoView {
   // Повтор переходит к новой задаче, поэтому снятие галочки со старой не создаст ещё одну копию.
   setDone(list, t, done, date) {
     if (done && !t.done && t.repeat) {
+      const { due, remind } = tdNextRepeat(t);
       const next = {
-        id: tdNewId(), title: t.title, done: false, important: t.important, repeat: t.repeat,
-        due: tdNextDue(t), created: tdToday(), doneDate: '',
+        id: tdNewId(), title: t.title, done: false, important: t.important,
+        repeat: t.repeat, repeatDay: t.repeatDay || tdAnchor(t),
+        due, remind, created: tdToday(), doneDate: '',
         steps: t.steps.map(s => ({ text: s.text, done: false })), note: t.note
       };
       list.tasks.splice(list.tasks.indexOf(t), 0, next);
       t.repeat = '';
-      this.env.notice(`Следующая задача «${t.title}» — ${tdShowDate(next.due)}`);
+      t.repeatDay = 0;
+      this.env.notice(`Следующая задача «${t.title}» — ` + (due ? tdShowDate(due) : 'напоминание ' + tdShowRemind(remind)));
     }
     t.done = done;
     t.doneDate = done ? (date || tdToday()) : '';
@@ -758,6 +826,7 @@ class TodoView {
       this.chip(meta, ['list-checks'], `${d}/${t.steps.length}`, d === t.steps.length ? 'is-done' : '');
     }
     if (t.due) this.chip(meta, ['calendar'], 'Срок: ' + tdShowDate(t.due), !t.done && t.due < tdToday() ? 'is-overdue' : '');
+    if (t.remind) this.chip(meta, ['bell'], tdShowRemind(t.remind), !t.done && t.remind <= tdNowStr() ? 'is-overdue' : '');
     if (t.repeat) this.chip(meta, ['repeat'], TD_REPEAT.find(r => r[0] === t.repeat)[1]);
     if (t.done && t.doneDate) this.chip(meta, ['circle-check'], 'Выполнено: ' + tdShowDate(t.doneDate));
     if (t.note) this.chip(meta, ['sticky-note'], 'Заметка');
@@ -839,7 +908,37 @@ class TodoView {
       title.toggleClass('ohd-strike', t.done);
       if (v) this.showDone = true;
     }, 'Если забыли отметить задачу вовремя — поставьте настоящий день выполнения. Пустое поле — задача не выполнена.', 'is-done-field');
-    field(['calendar'], 'Срок', t.due, v => { t.due = v; });
+    field(['calendar'], 'Срок', t.due, v => { t.due = v; t.repeatDay = tdAnchor(t); });
+
+    // Напоминание: своя дата и время, не зависит от срока. Время — списками (без прокрутки поля)
+    const rm = p.createEl('div', { cls: 'ohd-td-field ohd-td-remind' + (t.remind ? ' has-value' : '') });
+    rm.title = 'В это время придёт уведомление. Не зависит от срока; у повторяющейся задачи переносится вместе с ней';
+    this.icon(rm.createSpan({ cls: 'ohd-td-field-icon' }), ['bell'], '⏰');
+    rm.createSpan({ cls: 'ohd-td-field-label', text: 'Напомнить' });
+    const rWrap = rm.createDiv({ cls: 'ohd-td-remind-inputs' });
+    const rd = rWrap.createEl('input', { type: 'date', value: t.remind.slice(0, 10) });
+    const [rh0, rm0] = (t.remind.slice(11) || '09:00').split(':');
+    const sel = (from, to, stepN, val) => {
+      const x = rWrap.createEl('select', { cls: 'dropdown' });
+      const vals = [];
+      for (let i = from; i < to; i += stepN) vals.push(tdPad(i));
+      if (!vals.includes(val)) vals.push(val), vals.sort();
+      for (const v of vals) x.createEl('option', { text: v, value: v });
+      x.value = val;
+      return x;
+    };
+    const rhSel = sel(0, 24, 1, rh0);
+    rWrap.createSpan({ text: ':' });
+    const rmSel = sel(0, 60, 5, rm0);
+    const rClear = this.btn(rm, ['x'], '×', 'Убрать напоминание', e => { e.preventDefault(); rd.value = ''; upd(); }, 'ohd-td-clear');
+    rClear.toggleClass('is-hidden', !t.remind);
+    const upd = () => this.change(list, () => {
+      t.remind = rd.value ? `${rd.value} ${rhSel.value}:${rmSel.value}` : '';
+      t.repeatDay = tdAnchor(t);
+    });
+    rd.addEventListener('change', () => { if (rd.value || t.remind) upd(); });
+    rhSel.addEventListener('change', () => { if (rd.value) upd(); });
+    rmSel.addEventListener('change', () => { if (rd.value) upd(); });
     field(['clock'], 'Создано', t.created, v => { t.created = v; });
 
     // Повтор: при выполнении задачи появится следующая с новым сроком
@@ -852,7 +951,9 @@ class TodoView {
     rs.value = t.repeat;
     rs.addEventListener('change', () => this.change(list, () => {
       t.repeat = rs.value;
-      if (t.repeat && !t.due) t.due = tdToday(); // повтору нужен срок, от него считается следующий
+      // Повтор считается от срока или от напоминания; если нет ни того, ни другого — срок сегодня
+      if (t.repeat && !t.due && !t.remind) t.due = tdToday();
+      t.repeatDay = tdAnchor(t);
     }));
 
     p.createDiv({ cls: 'ohd-td-d-sep' });
@@ -962,7 +1063,10 @@ const TD_DEFAULTS = {
   tdNotify: true,        // уведомлять о задачах на сегодня
   tdNotifyTime: '09:00', // не раньше этого времени
   ribbonTodo: true,      // кнопка списков на боковой панели Obsidian
-  tdNotified: ''         // день, когда уже уведомили
+  tdNotified: '',        // день, когда уже уведомили
+  tdFired: {},           // показанные напоминания: id|время → дата
+  tdHideFolder: true,    // скрыть папку списков в проводнике Obsidian
+  ribbonToday: true,     // кнопка «Задачи на сегодня» на боковой панели
 };
 
 class TodoPlugin extends Plugin {
@@ -978,10 +1082,82 @@ class TodoPlugin extends Plugin {
     this.addCommand({ id: 'show-due-today', name: 'Показать задачи на сегодня', callback: () => this.tdCheckDue(true) });
     this.app.workspace.onLayoutReady(() => {
       this.registerEvent(this.app.vault.on('create', f => this.tdChanged(f, true)));
-      // Уведомление раз в день: при запуске (когда хранилище уже прочитано) и затем проверка каждую минуту
-      this.tdTimer = window.setTimeout(() => this.tdCheckDue(), 4000);
-      this.registerInterval(window.setInterval(() => this.tdCheckDue(), 60000));
+      // Уведомление раз в день и напоминания: при запуске (когда хранилище уже прочитано), затем каждые 20 секунд
+      this.tdTimer = window.setTimeout(() => this.tdTick(), 4000);
+      this.registerInterval(window.setInterval(() => this.tdTick(), 20000));
     });
+    this.tdRibbon('Today', 'calendar-check', 'Показать задачи на сегодня', () => this.tdCheckDue(true));
+    this.tdHideStyle = document.head.createEl('style');
+    this.register(() => this.tdHideStyle.remove());
+    this.tdApplyHide();
+  }
+
+  // Скрыть папку списков в проводнике Obsidian (только отображение, в поиске и ссылках она остаётся)
+  tdApplyHide() {
+    if (!this.tdHideStyle) return;
+    const p = JSON.stringify(this.todoFolder());
+    this.tdHideStyle.textContent = this.settings.tdHideFolder
+      ? `.nav-folder:has(> .nav-folder-title[data-path=${p}]){display:none}` : '';
+  }
+
+  async tdLists() {
+    const lists = [];
+    for (const f of this.app.vault.getMarkdownFiles()) {
+      if (!f.parent || f.parent.path !== this.todoFolder() || /\.sync-conflict-/i.test(f.basename)) continue;
+      lists.push(Object.assign(tdParse(await this.app.vault.cachedRead(f)), { name: f.basename }));
+    }
+    return lists;
+  }
+
+  async tdTick() {
+    if (this.tdBusy) return;
+    this.tdBusy = true;
+    try {
+      await this.tdCheckReminders();
+      await this.tdCheckDue();
+    } finally { this.tdBusy = false; }
+  }
+
+  // Свои напоминания задач (⏰): каждое — отдельное уведомление, независимо от срока
+  async tdCheckReminders() {
+    const s = this.settings;
+    const items = tdDueReminders(await this.tdLists(), s.tdFired || {});
+    if (!items.length) return;
+    s.tdFired = tdMarkFired(s.tdFired || {}, items);
+    this.saveSoon();
+    for (const r of items) this.tdToast(box => {
+      box.createDiv({ cls: 'ohd-td-notice-title', text: '⏰ Напоминание' });
+      box.createDiv({ cls: 'ohd-td-notice-task', text: r.title });
+      const meta = [r.list, tdShowRemind(r.remind)];
+      if (r.due) meta.push('срок ' + tdShowDate(r.due));
+      box.createDiv({ cls: 'ohd-td-notice-list', text: meta.join(' · ') });
+    }, () => this.tdFocus(r.list, r.id));
+  }
+
+  // Уведомление в правом верхнем углу ГЛАВНОГО окна Obsidian (не всплывающего и не окна настроек).
+  // Висит, пока не нажмут; ms — скрыть само через столько миллисекунд.
+  tdToast(build, onClick, ms) {
+    let box = document.body.querySelector(':scope > .ohd-td-toasts');
+    if (!box) {
+      box = document.body.createDiv({ cls: 'ohd-td-toasts' });
+      this.register(() => box.remove());
+    }
+    const el = box.createDiv({ cls: 'ohd-td-toast' });
+    const inner = el.createDiv({ cls: 'ohd-td-notice' });
+    build(inner);
+    const x = el.createDiv({ cls: 'ohd-td-toast-x', text: '×' });
+    x.title = 'Закрыть';
+    x.addEventListener('click', e => { e.stopPropagation(); el.remove(); });
+    el.addEventListener('click', () => { el.remove(); if (onClick) onClick(); });
+    if (ms) window.setTimeout(() => el.remove(), ms);
+  }
+
+  // Открыть списки на нужной задаче
+  tdFocus(listName, id) {
+    this.settings.todoList = listName;
+    this.tdFocusId = { listName, id };
+    this.openLists();
+    if (this.tdView0 && this.tdView0.el) this.tdView0.focus(listName, id);
   }
 
   todoFolder() { return normalizePath(this.settings.todoFolder || 'ToDo').replace(/^\/|\/$/g, ''); }
@@ -995,7 +1171,9 @@ class TodoPlugin extends Plugin {
       scroller: () => modal.contentEl
     };
     const state = { listName: this.settings.todoList, onState: s => { this.settings.todoList = s.listName; this.saveSoon(); } };
-    return new TodoView(this.tdStore(modal), env, state);
+    const view = this.tdView0 = new TodoView(this.tdStore(modal), env, state);
+    if (this.tdFocusId) { view.openId = this.tdFocusId.id; this.tdFocusId = null; }
+    return view;
   }
 
   tdStore(modal) {
@@ -1056,8 +1234,8 @@ class TodoPlugin extends Plugin {
     else if (f.name === 'lists.json') this.tdListener('meta', await this.app.vault.read(f));
   }
 
-  // Уведомление в правом верхнем углу: задачи со сроком на сегодня и число просроченных.
-  // Показывается один раз в день, не раньше заданного времени; force — показать сейчас (команда).
+  // Ежедневное уведомление: задачи со сроком на сегодня и число просроченных.
+  // Показывается один раз в день, не раньше заданного времени; force — показать сейчас (команда, кнопка).
   async tdCheckDue(force) {
     const s = this.settings, today = tdToday();
     if (!force) {
@@ -1065,33 +1243,26 @@ class TodoPlugin extends Plugin {
       const now = new Date(), [h, m] = String(s.tdNotifyTime || '').split(':').map(Number);
       if (now.getHours() * 60 + now.getMinutes() < (h || 0) * 60 + (m || 0)) return;
     }
-    const lists = [];
-    for (const f of this.app.vault.getMarkdownFiles()) {
-      if (!f.parent || f.parent.path !== this.todoFolder() || /\.sync-conflict-/i.test(f.basename)) continue;
-      lists.push(Object.assign(tdParse(await this.app.vault.cachedRead(f)), { name: f.basename }));
-    }
+    const lists = await this.tdLists();
     if (!force) { s.tdNotified = today; this.saveSoon(); }
     const d = tdDueDigest(lists);
     if (!d.today.length && !d.overdue.length) {
-      if (force) new Notice('Задач со сроком на сегодня нет');
+      if (force) this.tdToast(box => box.createDiv({ cls: 'ohd-td-notice-title', text: 'Задач со сроком на сегодня нет' }), null, 4000);
       return;
     }
-    const frag = document.createDocumentFragment();
-    const box = frag.createDiv({ cls: 'ohd-td-notice' });
-    box.createDiv({ cls: 'ohd-td-notice-title', text: d.today.length
-      ? `Сегодня ${d.today.length} ${tdPlural(d.today.length, 'задача', 'задачи', 'задач')}`
-      : 'На сегодня задач нет' });
-    for (const t of d.today.slice(0, 5)) {
-      const r = box.createDiv({ cls: 'ohd-td-notice-row' });
-      r.createSpan({ text: t.title });
-      r.createSpan({ cls: 'ohd-td-notice-list', text: t.list });
-    }
-    if (d.today.length > 5) box.createDiv({ cls: 'ohd-td-notice-more', text: `и ещё ${d.today.length - 5}` });
-    if (d.overdue.length) box.createDiv({ cls: 'ohd-td-notice-late', text: `Просрочено: ${d.overdue.length}` });
-    box.createDiv({ cls: 'ohd-td-notice-more', text: 'Нажмите, чтобы открыть списки' });
-    const n = new Notice(frag, 0); // висит, пока не нажмут
-    const el = n.containerEl || n.noticeEl;
-    if (el) el.addEventListener('click', () => this.openLists());
+    this.tdToast(box => {
+      box.createDiv({ cls: 'ohd-td-notice-title', text: d.today.length
+        ? `Сегодня ${d.today.length} ${tdPlural(d.today.length, 'задача', 'задачи', 'задач')}`
+        : 'На сегодня задач нет' });
+      for (const t of d.today.slice(0, 5)) {
+        const r = box.createDiv({ cls: 'ohd-td-notice-row' });
+        r.createSpan({ text: t.title });
+        r.createSpan({ cls: 'ohd-td-notice-list', text: t.list });
+      }
+      if (d.today.length > 5) box.createDiv({ cls: 'ohd-td-notice-more', text: `и ещё ${d.today.length - 5}` });
+      if (d.overdue.length) box.createDiv({ cls: 'ohd-td-notice-late', text: `Просрочено: ${d.overdue.length}` });
+      box.createDiv({ cls: 'ohd-td-notice-more', text: 'Нажмите, чтобы открыть списки' });
+    }, () => this.openLists());
   }
 
   // Кнопка на боковой панели Obsidian. Её можно скрыть тумблером: ключ ribbon<Key> в настройках
@@ -1111,11 +1282,19 @@ class TodoPlugin extends Plugin {
       .setDesc('Путь относительно корня хранилища. Каждый .md файл в этой папке — отдельный список. Эту же папку выбирают в приложении To Do.')
       .addText(t => t.setValue(this.settings.todoFolder).onChange(async v => {
         this.settings.todoFolder = normalizePath(v.trim()).replace(/\/$/, '');
+        this.tdApplyHide();
         this.tdRefresh();
         await save();
       }));
+    new Setting(el).setName('Скрыть папку в проводнике')
+      .setDesc('Папка списков не показывается в боковом меню файлов. В поиске и ссылках она остаётся.')
+      .addToggle(t => t.setValue(this.settings.tdHideFolder).onChange(async v => {
+        this.settings.tdHideFolder = v;
+        this.tdApplyHide();
+        await save();
+      }));
     new Setting(el).setName('Уведомления о задачах на сегодня')
-      .setDesc('Раз в день в правом верхнем углу: задачи со сроком на сегодня и число просроченных. Нажатие открывает списки.')
+      .setDesc('Раз в день в правом верхнем углу главного окна: задачи со сроком на сегодня и число просроченных. Задачи со своим напоминанием на сегодня сюда не входят — о них придёт отдельное уведомление в заданное время. Нажатие открывает списки.')
       .addToggle(t => t.setValue(this.settings.tdNotify).onChange(async v => { this.settings.tdNotify = v; await save(); }));
     // Время — два выпадающих списка: поле <input type="time"> в Obsidian прокручивается слишком быстро
     const [h0, m0] = String(this.settings.tdNotifyTime || '09:00').split(':');
@@ -1139,13 +1318,14 @@ class TodoPlugin extends Plugin {
         for (const m of mins) d.addOption(m, m + ' мин');
         d.setValue(mm).onChange(v => { mm = v; saveTime(); });
       });
-    new Setting(el).setName('Кнопка списков на боковой панели')
-      .setDesc('Показывать значок на левой панели Obsidian.')
-      .addToggle(t => t.setValue(this.settings.ribbonTodo !== false).onChange(async v => {
-        this.settings.ribbonTodo = v;
-        this.tdApplyRibbon();
-        await save();
-      }));
+    for (const [key, name] of [['Todo', 'Кнопка списков на боковой панели'], ['Today', 'Кнопка «Задачи на сегодня» на боковой панели']])
+      new Setting(el).setName(name)
+        .setDesc('Показывать значок на левой панели Obsidian.')
+        .addToggle(t => t.setValue(this.settings['ribbon' + key] !== false).onChange(async v => {
+          this.settings['ribbon' + key] = v;
+          this.tdApplyRibbon();
+          await save();
+        }));
   }
 }
 // ===== TODO-OBSIDIAN END =====

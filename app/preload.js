@@ -20,5 +20,7 @@ contextBridge.exposeInMainWorld('api', {
   open: name => call('open', name),
   onChange: cb => ipcRenderer.on('changed', (e, key, text) => cb(key, text)),
   onFlush: cb => ipcRenderer.on('flush', cb),
+  notify: (title, body, target) => call('notify', title, body, target),
+  onFocusTask: cb => ipcRenderer.on('focus-task', (e, t) => cb(t)),
   flushed: () => call('flushed')
 });
