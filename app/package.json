@@ -1,14 +1,14 @@
 {
   "name": "todo-obsidian",
   "productName": "To Do",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Мои списки дел (замена Microsoft To Do), общие с плагином Obsidian To Do Lists",
   "main": "main.js",
   "author": "",
   "license": "MIT",
   "scripts": {
     "start": "node sync-core.js && electron .",
-    "build": "node sync-core.js && electron-packager . \"To Do\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=icon.ico --app-version=1.0.0 --build-version=1.0.0 --app-copyright=\"© 2026\" --win32metadata.ProductName=\"To Do\" --win32metadata.FileDescription=\"To Do — мои списки дел\" --win32metadata.InternalName=\"To Do\" --win32metadata.OriginalFilename=\"To Do.exe\" --ignore=\"^/dist\" --ignore=\"^/node_modules\" --ignore=\"^/sync-core\" --ignore=\"^/README\" --ignore=\"^/icon.ico\""
+    "build": "node sync-core.js && electron-packager . \"To Do\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=icon.ico --app-version=1.1.0 --build-version=1.1.0 --app-copyright=\"© 2026\" --win32metadata.ProductName=\"To Do\" --win32metadata.FileDescription=\"To Do — мои списки дел\" --win32metadata.InternalName=\"To Do\" --win32metadata.OriginalFilename=\"To Do.exe\" --ignore=\"^/dist\" --ignore=\"^/node_modules\" --ignore=\"^/sync-core\" --ignore=\"^/README\" --ignore=\"^/icon.ico\""
   },
   "devDependencies": {
     "@electron/packager": "20.3.1",

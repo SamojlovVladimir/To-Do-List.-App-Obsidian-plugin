@@ -961,6 +961,7 @@ const TD_DEFAULTS = {
   todoList: null,        // последний открытый список
   tdNotify: true,        // уведомлять о задачах на сегодня
   tdNotifyTime: '09:00', // не раньше этого времени
+  ribbonTodo: true,      // кнопка списков на боковой панели Obsidian
   tdNotified: ''         // день, когда уже уведомили
 };
 
@@ -1093,6 +1094,16 @@ class TodoPlugin extends Plugin {
     if (el) el.addEventListener('click', () => this.openLists());
   }
 
+  // Кнопка на боковой панели Obsidian. Её можно скрыть тумблером: ключ ribbon<Key> в настройках
+  tdRibbon(key, iconId, title, cb) {
+    (this.ribbons = this.ribbons || {})[key] = this.addRibbonIcon(iconId, title, cb);
+    this.tdApplyRibbon();
+  }
+  tdApplyRibbon() {
+    for (const [key, el] of Object.entries(this.ribbons || {}))
+      el.style.display = this.settings['ribbon' + key] === false ? 'none' : '';
+  }
+
   // Настройки «Моих списков» — в окне настроек плагина
   tdSettings(el) {
     const save = () => this.saveData(this.settings);
@@ -1106,17 +1117,35 @@ class TodoPlugin extends Plugin {
     new Setting(el).setName('Уведомления о задачах на сегодня')
       .setDesc('Раз в день в правом верхнем углу: задачи со сроком на сегодня и число просроченных. Нажатие открывает списки.')
       .addToggle(t => t.setValue(this.settings.tdNotify).onChange(async v => { this.settings.tdNotify = v; await save(); }));
+    // Время — два выпадающих списка: поле <input type="time"> в Obsidian прокручивается слишком быстро
+    const [h0, m0] = String(this.settings.tdNotifyTime || '09:00').split(':');
+    let hh = h0.padStart(2, '0'), mm = (m0 || '00').padStart(2, '0');
+    const saveTime = async () => {
+      this.settings.tdNotifyTime = hh + ':' + mm;
+      this.settings.tdNotified = ''; // новое время действует уже сегодня
+      await save();
+    };
+    const pad = n => String(n).padStart(2, '0');
     new Setting(el).setName('Время уведомления')
       .setDesc('Не раньше этого времени. Если Obsidian открыт позже — уведомление появится при запуске.')
-      .addText(t => {
-        t.inputEl.type = 'time';
-        t.setValue(this.settings.tdNotifyTime).onChange(async v => {
-          if (!/^\d{2}:\d{2}$/.test(v)) return;
-          this.settings.tdNotifyTime = v;
-          this.settings.tdNotified = ''; // новое время действует уже сегодня
-          await save();
-        });
+      .addDropdown(d => {
+        for (let i = 0; i < 24; i++) d.addOption(pad(i), pad(i) + ' ч');
+        d.setValue(hh).onChange(v => { hh = v; saveTime(); });
+      })
+      .addDropdown(d => {
+        const mins = [];
+        for (let i = 0; i < 60; i += 5) mins.push(pad(i));
+        if (!mins.includes(mm)) mins.push(mm), mins.sort(); // время, заданное раньше другим способом
+        for (const m of mins) d.addOption(m, m + ' мин');
+        d.setValue(mm).onChange(v => { mm = v; saveTime(); });
       });
+    new Setting(el).setName('Кнопка списков на боковой панели')
+      .setDesc('Показывать значок на левой панели Obsidian.')
+      .addToggle(t => t.setValue(this.settings.ribbonTodo !== false).onChange(async v => {
+        this.settings.ribbonTodo = v;
+        this.tdApplyRibbon();
+        await save();
+      }));
   }
 }
 // ===== TODO-OBSIDIAN END =====
@@ -1165,7 +1194,7 @@ module.exports = class TodoLists extends TodoPlugin {
     this.settings = Object.assign({}, TD_DEFAULTS, await this.loadData());
     this.modal = null;
     addIcon(TODO_ICON_ID, TODO_ICON_SVG);
-    this.addRibbonIcon(TODO_ICON_ID, 'Открыть мои списки', () => this.openLists());
+    this.tdRibbon('Todo', TODO_ICON_ID, 'Открыть мои списки', () => this.openLists());
     this.addCommand({ id: 'open-my-lists', name: 'Открыть мои списки', callback: () => this.openLists() });
     this.tdInit();
     this.addSettingTab(new TodoListsSettings(this.app, this));
