@@ -885,15 +885,20 @@ class TodoView {
 
     // Даты: строка с иконкой, подписью и полем. Поле сохраняет сразу, но окно не перерисовывает,
     // иначе при наборе даты с клавиатуры поле пересоздавалось бы после каждой цифры.
+    // Год вводится по цифрам (0002 → 0020 → 0202 → 2026): пока дата не похожа на настоящую, ничего не сохраняем
+    const okDate = v => /^\d{4}-\d\d-\d\d$/.test(v) && v >= '1900-01-01' && v <= '2100-12-31';
     const field = (names, label, value, set, hint, cls) => {
       const f = p.createEl('label', { cls: 'ohd-td-field' + (cls ? ' ' + cls : '') + (value ? ' has-value' : '') });
       if (hint) f.title = hint;
       this.icon(f.createSpan({ cls: 'ohd-td-field-icon' }), names, '•');
       f.createSpan({ cls: 'ohd-td-field-label', text: label });
       const d = f.createEl('input', { type: 'date', value });
+      d.min = '1900-01-01'; d.max = '2100-12-31';
       const clear = this.btn(f, ['x'], '×', 'Очистить', e => { e.preventDefault(); d.value = ''; d.dispatchEvent(new Event('change')); }, 'ohd-td-clear');
       clear.toggleClass('is-hidden', !value);
+      d.addEventListener('blur', () => { if (d.value && !okDate(d.value)) d.value = value; });
       d.addEventListener('change', () => {
+        if (d.value && !okDate(d.value)) return;
         if (set(d.value)) return; // задача перерисована целиком
         f.toggleClass('has-value', !!d.value);
         clear.toggleClass('is-hidden', !d.value);
@@ -911,12 +916,15 @@ class TodoView {
     field(['calendar'], 'Срок', t.due, v => { t.due = v; t.repeatDay = tdAnchor(t); });
 
     // Напоминание: своя дата и время, не зависит от срока. Время — списками (без прокрутки поля)
-    const rm = p.createEl('div', { cls: 'ohd-td-field ohd-td-remind' + (t.remind ? ' has-value' : '') });
-    rm.title = 'В это время придёт уведомление. Не зависит от срока; у повторяющейся задачи переносится вместе с ней';
-    this.icon(rm.createSpan({ cls: 'ohd-td-field-icon' }), ['bell'], '⏰');
-    rm.createSpan({ cls: 'ohd-td-field-label', text: 'Напомнить' });
-    const rWrap = rm.createDiv({ cls: 'ohd-td-remind-inputs' });
-    const rd = rWrap.createEl('input', { type: 'date', value: t.remind.slice(0, 10) });
+    const rm = p.createEl('div', { cls: 'ohd-td-remind' });
+    const rTop = rm.createEl('div', { cls: 'ohd-td-field' + (t.remind ? ' has-value' : '') });
+    rTop.title = 'В это время придёт уведомление. Не зависит от срока; у повторяющейся задачи переносится вместе с ней';
+    this.icon(rTop.createSpan({ cls: 'ohd-td-field-icon' }), ['bell'], '⏰');
+    rTop.createSpan({ cls: 'ohd-td-field-label', text: 'Напомнить' });
+    const rd = rTop.createEl('input', { type: 'date', value: t.remind.slice(0, 10) });
+    rd.min = '1900-01-01'; rd.max = '2100-12-31';
+    const rWrap = rm.createDiv({ cls: 'ohd-td-remind-time' });
+    rWrap.createSpan({ cls: 'ohd-td-field-label', text: 'Время' });
     const [rh0, rm0] = (t.remind.slice(11) || '09:00').split(':');
     const sel = (from, to, stepN, val) => {
       const x = rWrap.createEl('select', { cls: 'dropdown' });
@@ -930,15 +938,16 @@ class TodoView {
     const rhSel = sel(0, 24, 1, rh0);
     rWrap.createSpan({ text: ':' });
     const rmSel = sel(0, 60, 5, rm0);
-    const rClear = this.btn(rm, ['x'], '×', 'Убрать напоминание', e => { e.preventDefault(); rd.value = ''; upd(); }, 'ohd-td-clear');
+    const rClear = this.btn(rTop, ['x'], '×', 'Убрать напоминание', e => { e.preventDefault(); rd.value = ''; upd(); }, 'ohd-td-clear');
     rClear.toggleClass('is-hidden', !t.remind);
     const upd = () => this.change(list, () => {
       t.remind = rd.value ? `${rd.value} ${rhSel.value}:${rmSel.value}` : '';
       t.repeatDay = tdAnchor(t);
     });
-    rd.addEventListener('change', () => { if (rd.value || t.remind) upd(); });
-    rhSel.addEventListener('change', () => { if (rd.value) upd(); });
-    rmSel.addEventListener('change', () => { if (rd.value) upd(); });
+    rd.addEventListener('change', () => { if (rd.value && !okDate(rd.value)) return; if (rd.value || t.remind) upd(); });
+    rd.addEventListener('blur', () => { if (rd.value && !okDate(rd.value)) rd.value = t.remind.slice(0, 10); });
+    rhSel.addEventListener('change', () => { if (okDate(rd.value)) upd(); });
+    rmSel.addEventListener('change', () => { if (okDate(rd.value)) upd(); });
     field(['clock'], 'Создано', t.created, v => { t.created = v; });
 
     // Повтор: при выполнении задачи появится следующая с новым сроком
@@ -1135,8 +1144,8 @@ class TodoPlugin extends Plugin {
   }
 
   // Уведомление в правом верхнем углу ГЛАВНОГО окна Obsidian (не всплывающего и не окна настроек).
-  // Висит, пока не нажмут; ms — скрыть само через столько миллисекунд.
-  tdToast(build, onClick, ms) {
+  // Само исчезает через 5 секунд (или нажмите — закроется сразу)
+  tdToast(build, onClick) {
     let box = document.body.querySelector(':scope > .ohd-td-toasts');
     if (!box) {
       box = document.body.createDiv({ cls: 'ohd-td-toasts' });
@@ -1149,7 +1158,7 @@ class TodoPlugin extends Plugin {
     x.title = 'Закрыть';
     x.addEventListener('click', e => { e.stopPropagation(); el.remove(); });
     el.addEventListener('click', () => { el.remove(); if (onClick) onClick(); });
-    if (ms) window.setTimeout(() => el.remove(), ms);
+    window.setTimeout(() => el.remove(), 5000);
   }
 
   // Открыть списки на нужной задаче
@@ -1247,7 +1256,7 @@ class TodoPlugin extends Plugin {
     if (!force) { s.tdNotified = today; this.saveSoon(); }
     const d = tdDueDigest(lists);
     if (!d.today.length && !d.overdue.length) {
-      if (force) this.tdToast(box => box.createDiv({ cls: 'ohd-td-notice-title', text: 'Задач со сроком на сегодня нет' }), null, 4000);
+      if (force) this.tdToast(box => box.createDiv({ cls: 'ohd-td-notice-title', text: 'Задач со сроком на сегодня нет' }));
       return;
     }
     this.tdToast(box => {

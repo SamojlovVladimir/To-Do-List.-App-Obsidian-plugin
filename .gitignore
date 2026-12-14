@@ -3,3 +3,4 @@ dist/
 data.json
 *.sync-conflict-*
 .DS_Store
+app/

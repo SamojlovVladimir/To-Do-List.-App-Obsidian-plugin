@@ -177,5 +177,6 @@ body.ohd-td-grabbing,body.ohd-td-grabbing *{cursor:grabbing!important}
 .ohd-td-toast-x:hover{color:var(--text-normal)}
 .ohd-td-notice-task{font-weight:500}
 @keyframes ohd-td-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
-.ohd-td-remind-inputs{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end}
-.ohd-root .ohd-td-remind-inputs select.dropdown{width:auto;height:28px;padding:0 22px 0 6px;font-size:.92em}
+.ohd-td-remind-time{display:flex;align-items:center;gap:4px;min-height:36px;padding:0 6px 0 38px;color:var(--text-muted)}
+.ohd-td-remind-time .ohd-td-field-label{flex:1}
+.ohd-root .ohd-td-remind-time select.dropdown{width:auto;height:28px;padding:0 22px 0 6px;font-size:.92em}
