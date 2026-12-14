@@ -1,0 +1,84 @@
+/* Тема приложения в цветах Obsidian (тёмная, а при светлой теме Windows — светлая).
+   Сами «Мои списки» оформлены стилями плагина (plugin-styles.css). */
+:root {
+  --accent-h: 258; --accent-s: 88%; --accent-l: 66%;
+  --interactive-accent: hsl(258, 88%, 66%);
+  --text-accent: hsl(258, 88%, 72%);
+  --text-on-accent: #fff;
+  --background-primary: #1e1e1e;
+  --background-secondary: #262626;
+  --background-modifier-border: #363636;
+  --background-modifier-hover: rgba(255, 255, 255, .07);
+  --text-normal: #dadada; --text-muted: #999; --text-faint: #666;
+  --color-red: #fb464c; --color-green: #44cf6e; --color-orange: #e9973f; --color-yellow: #e0de71;
+  --color-cyan: #53dfdd; --color-blue: #027aff; --color-purple: #a882ff; --color-pink: #fa99cd;
+  --shadow-s: 0 1px 3px rgba(0, 0, 0, .4);
+  --input-bg: #2a2a2a; --input-border: #3f3f3f;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --accent-l: 60%;
+    --interactive-accent: hsl(258, 80%, 60%);
+    --text-accent: hsl(258, 70%, 52%);
+    --background-primary: #ffffff;
+    --background-secondary: #f6f6f6;
+    --background-modifier-border: #e0e0e0;
+    --background-modifier-hover: rgba(0, 0, 0, .06);
+    --text-normal: #222; --text-muted: #6c6c6c; --text-faint: #ababab;
+    --color-yellow: #c9a400; --color-green: #08a34a; --color-cyan: #00a6a6; --color-blue: #086ddd; --color-purple: #8b6cef; --color-pink: #d53984;
+    --shadow-s: 0 1px 3px rgba(0, 0, 0, .15);
+    --input-bg: #fff; --input-border: #d4d4d4;
+    color-scheme: light;
+  }
+}
+
+html, body { margin: 0; background: var(--background-primary); color: var(--text-normal); }
+body { font-family: "Segoe UI", Inter, system-ui, sans-serif; font-size: 15px; line-height: 1.45; }
+#root { min-height: 100vh; box-sizing: border-box; container-type: inline-size; }
+h1, h2, h3 { color: var(--text-normal); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--background-modifier-border); border-radius: 6px; }
+
+/* Обычные элементы управления — как в Obsidian */
+button {
+  font: inherit; color: var(--text-normal); background: var(--background-modifier-hover);
+  border: 1px solid transparent; border-radius: 7px; height: 32px; padding: 0 14px; cursor: pointer;
+  box-shadow: var(--shadow-s);
+}
+button:hover { background: var(--background-modifier-border); }
+button.mod-cta { background: var(--interactive-accent); color: var(--text-on-accent); }
+button.mod-warning { background: var(--color-red); color: #fff; }
+input[type=text], input[type=date], textarea, select {
+  font: inherit; color: var(--text-normal); background: var(--input-bg);
+  border: 1px solid var(--input-border); border-radius: 7px; padding: 4px 10px; box-sizing: border-box; outline: none;
+}
+input[type=text], input[type=date], select { height: 34px; }
+input:focus, textarea:focus, select:focus { border-color: var(--interactive-accent); }
+
+/* Шапка */
+.ohd-root .app-top { margin-bottom: 18px; padding-right: 0; }
+.app-welcome { max-width: 620px; margin: 40px auto; text-align: center; }
+.app-welcome p { color: var(--text-muted); }
+
+/* Правая панель — высота по окну приложения */
+.ohd-td-detail { max-height: calc(100vh - 140px); }
+
+/* Окна ввода и подтверждения */
+.app-dialog-bg { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, .45); z-index: 10; padding: 0; min-height: 0; }
+.app-dialog { width: min(440px, 90vw); padding: 20px 22px; border-radius: 14px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); box-shadow: 0 10px 40px rgba(0, 0, 0, .4); }
+.app-dialog h2 { margin: 0 0 12px; font-size: 1.15em; }
+.app-dialog p { margin: 0; }
+.app-dialog input { width: 100%; }
+
+/* Уведомления */
+.app-toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 20; }
+.app-toast { max-width: 360px; padding: 10px 14px; border-radius: 10px; white-space: pre-line; cursor: pointer; background: var(--background-secondary); border: 1px solid var(--background-modifier-border); box-shadow: 0 4px 16px rgba(0, 0, 0, .3); animation: ohd-fade .2s ease; }
+
+/* Параметры */
+.app-setting { display: flex; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--background-modifier-border); border-bottom: 1px solid var(--background-modifier-border); }
+.app-setting-info { flex: 1; min-width: 0; }
+.app-setting-name { font-weight: 600; }
+.app-setting-desc { color: var(--text-muted); font-size: .85em; }
+.app-setting-path { margin-top: 6px; font-size: .82em; color: var(--text-faint); overflow-wrap: anywhere; }
+.app-version { margin-top: 12px; }

@@ -1,0 +1,9 @@
+{
+  "id": "todo-lists",
+  "name": "To Do Lists",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "Свои списки дел, как в Microsoft To Do: группы, цвета, повтор задач, уведомления о сроках и редактируемая дата выполнения.",
+  "author": "",
+  "isDesktopOnly": false
+}
