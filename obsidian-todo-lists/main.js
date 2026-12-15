@@ -302,6 +302,7 @@ class TodoView {
     this.conflicts = [];
     this.openId = null;          // задача, открытая в правой панели
     this.showDone = false;       // раскрыт ли блок «Выполненные»
+    this.opt = k => (this.env.opts ? this.env.opts() : {})[k]; // настройки плагина/программы
     this.popFor = null;          // список, у которого открыто окошко «значок и цвет»
     this.written = new Map();    // что записали сами: имя списка или 'meta' → текст
     this.pending = new Map();    // отложенные сохранения: список → таймер
@@ -726,6 +727,8 @@ class TodoView {
     }
 
     const open = list.tasks.filter(t => !t.done);
+    // Избранные невыполненные — сверху (только на экране, порядок в файле не меняется). Выполненные сортируются как обычно
+    if (this.opt('starTop')) open.sort((a, b) => b.important - a.important);
     const done = list.tasks.filter(t => t.done).sort((a, b) => (b.doneDate || '').localeCompare(a.doneDate || ''));
     this.tint(main, list);
 
@@ -937,7 +940,7 @@ class TodoView {
     };
     const rhSel = sel(0, 24, 1, rh0);
     rWrap.createSpan({ text: ':' });
-    const rmSel = sel(0, 60, 5, rm0);
+    const rmSel = sel(0, 60, this.opt('exactMinutes') ? 1 : 5, rm0);
     const rClear = this.btn(rTop, ['x'], '×', 'Убрать напоминание', e => { e.preventDefault(); rd.value = ''; upd(); }, 'ohd-td-clear');
     rClear.toggleClass('is-hidden', !t.remind);
     const upd = () => this.change(list, () => {
@@ -1076,6 +1079,10 @@ const TD_DEFAULTS = {
   tdFired: {},           // показанные напоминания: id|время → дата
   tdHideFolder: true,    // скрыть папку списков в проводнике Obsidian
   ribbonToday: true,     // кнопка «Задачи на сегодня» на боковой панели
+  tdExactMinutes: false, // время уведомлений с точностью до минуты (иначе шаг 5 минут)
+  tdToastAuto: true,     // уведомления скрываются сами
+  tdToastSec: 5,         // через столько секунд
+  tdStarTop: false,      // избранные невыполненные задачи — вверху списка
 };
 
 class TodoPlugin extends Plugin {
@@ -1144,13 +1151,14 @@ class TodoPlugin extends Plugin {
   }
 
   // Уведомление в правом верхнем углу ГЛАВНОГО окна Obsidian (не всплывающего и не окна настроек).
-  // Само исчезает через 5 секунд (или нажмите — закроется сразу)
+  // Само исчезает через заданное в настройках время (или нажмите — закроется сразу)
   tdToast(build, onClick) {
     let box = document.body.querySelector(':scope > .ohd-td-toasts');
     if (!box) {
       box = document.body.createDiv({ cls: 'ohd-td-toasts' });
       this.register(() => box.remove());
     }
+    while (box.children.length >= 4) box.firstElementChild.remove(); // не копить уведомления
     const el = box.createDiv({ cls: 'ohd-td-toast' });
     const inner = el.createDiv({ cls: 'ohd-td-notice' });
     build(inner);
@@ -1158,7 +1166,8 @@ class TodoPlugin extends Plugin {
     x.title = 'Закрыть';
     x.addEventListener('click', e => { e.stopPropagation(); el.remove(); });
     el.addEventListener('click', () => { el.remove(); if (onClick) onClick(); });
-    window.setTimeout(() => el.remove(), 5000);
+    const s = this.settings;
+    if (s.tdToastAuto !== false) window.setTimeout(() => el.remove(), Math.max(1, Number(s.tdToastSec) || 5) * 1000);
   }
 
   // Открыть списки на нужной задаче
@@ -1177,7 +1186,8 @@ class TodoPlugin extends Plugin {
       notice: t => new Notice(t, 8000),
       prompt: (title, value) => new Promise(res => new PromptModal(this.app, title, value, res).open()),
       confirm: text => new Promise(res => new ConfirmModal(this.app, text, res).open()),
-      scroller: () => modal.contentEl
+      scroller: () => modal.contentEl,
+      opts: () => ({ starTop: this.settings.tdStarTop, exactMinutes: this.settings.tdExactMinutes })
     };
     const state = { listName: this.settings.todoList, onState: s => { this.settings.todoList = s.listName; this.saveSoon(); } };
     const view = this.tdView0 = new TodoView(this.tdStore(modal), env, state);
@@ -1263,13 +1273,22 @@ class TodoPlugin extends Plugin {
       box.createDiv({ cls: 'ohd-td-notice-title', text: d.today.length
         ? `Сегодня ${d.today.length} ${tdPlural(d.today.length, 'задача', 'задачи', 'задач')}`
         : 'На сегодня задач нет' });
-      for (const t of d.today.slice(0, 5)) {
-        const r = box.createDiv({ cls: 'ohd-td-notice-row' });
-        r.createSpan({ text: t.title });
-        r.createSpan({ cls: 'ohd-td-notice-list', text: t.list });
+      const rows = (items, n) => {
+        for (const t of items.slice(0, n)) {
+          const r = box.createDiv({ cls: 'ohd-td-notice-row' });
+          r.createSpan({ text: t.title });
+          r.createSpan({ cls: 'ohd-td-notice-list', text: t.list });
+        }
+        if (items.length > n) box.createDiv({ cls: 'ohd-td-notice-more', text: `и ещё ${items.length - n}` });
+      };
+      const sep = () => box.createDiv({ cls: 'ohd-td-notice-sep' });
+      if (d.today.length) { sep(); rows(d.today, 5); }
+      if (d.overdue.length) {
+        sep();
+        box.createDiv({ cls: 'ohd-td-notice-late', text: `Просрочено: ${d.overdue.length}` });
+        rows(d.overdue, 3);
       }
-      if (d.today.length > 5) box.createDiv({ cls: 'ohd-td-notice-more', text: `и ещё ${d.today.length - 5}` });
-      if (d.overdue.length) box.createDiv({ cls: 'ohd-td-notice-late', text: `Просрочено: ${d.overdue.length}` });
+      sep();
       box.createDiv({ cls: 'ohd-td-notice-more', text: 'Нажмите, чтобы открыть списки' });
     }, () => this.openLists());
   }
@@ -1314,6 +1333,7 @@ class TodoPlugin extends Plugin {
       await save();
     };
     const pad = n => String(n).padStart(2, '0');
+    let fillMins = () => {};
     new Setting(el).setName('Время уведомления')
       .setDesc('Не раньше этого времени. Если Obsidian открыт позже — уведомление появится при запуске.')
       .addDropdown(d => {
@@ -1321,12 +1341,47 @@ class TodoPlugin extends Plugin {
         d.setValue(hh).onChange(v => { hh = v; saveTime(); });
       })
       .addDropdown(d => {
-        const mins = [];
-        for (let i = 0; i < 60; i += 5) mins.push(pad(i));
-        if (!mins.includes(mm)) mins.push(mm), mins.sort(); // время, заданное раньше другим способом
-        for (const m of mins) d.addOption(m, m + ' мин');
-        d.setValue(mm).onChange(v => { mm = v; saveTime(); });
+        // Список минут перестраивается при смене «Точности до минуты»
+        fillMins = () => {
+          d.selectEl.empty();
+          const mins = [];
+          for (let i = 0; i < 60; i += this.settings.tdExactMinutes ? 1 : 5) mins.push(pad(i));
+          if (!mins.includes(mm)) mins.push(mm), mins.sort(); // время, заданное раньше другим способом
+          for (const m of mins) d.addOption(m, m + ' мин');
+          d.setValue(mm);
+        };
+        fillMins();
+        d.onChange(v => { mm = v; saveTime(); });
       });
+    new Setting(el).setName('Точность до минуты')
+      .setDesc('Минуты в напоминаниях задач и во времени уведомления выбираются любые, а не через 5.')
+      .addToggle(t => t.setValue(!!this.settings.tdExactMinutes).onChange(async v => {
+        this.settings.tdExactMinutes = v;
+        await save();
+        this.tdRefresh();
+        fillMins();
+      }));
+    let secSetting;
+    new Setting(el).setName('Скрывать уведомления автоматически')
+      .setDesc('Если выключить — уведомление остаётся на экране, пока его не закроют (одновременно видно не больше 4).')
+      .addToggle(t => t.setValue(this.settings.tdToastAuto !== false).onChange(async v => {
+        this.settings.tdToastAuto = v;
+        secSetting.settingEl.toggle(v);
+        await save();
+      }));
+    secSetting = new Setting(el).setName('Время показа уведомления, секунд')
+      .addDropdown(d => {
+        for (const n of [3, 5, 7, 10, 15, 20, 30, 60]) d.addOption(String(n), String(n));
+        d.setValue(String(this.settings.tdToastSec || 5)).onChange(async v => { this.settings.tdToastSec = Number(v); await save(); });
+      });
+    secSetting.settingEl.toggle(this.settings.tdToastAuto !== false);
+    new Setting(el).setName('Избранные задачи вверху списка')
+      .setDesc('Невыполненные задачи со звёздочкой показываются первыми. После выполнения задача уходит в «Выполненные» как обычно. Порядок в файле не меняется.')
+      .addToggle(t => t.setValue(!!this.settings.tdStarTop).onChange(async v => {
+        this.settings.tdStarTop = v;
+        await save();
+        this.tdRefresh();
+      }));
     for (const [key, name] of [['Todo', 'Кнопка списков на боковой панели'], ['Today', 'Кнопка «Задачи на сегодня» на боковой панели']])
       new Setting(el).setName(name)
         .setDesc('Показывать значок на левой панели Obsidian.')
